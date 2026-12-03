@@ -217,6 +217,8 @@ def ingest_csv():
                 tuple(sorted(seeded_terms))).fetchone()[0]
         print(f"upserted {ins} student×stream rows → {DB_PATH.name}"
               + (f" · {held_out} live rows held out of workbook-owned terms {sorted(seeded_terms)}" if held_out else ""))
+    from .db import apply_period_overrides
+    print("period overrides:", apply_period_overrides())
 
 
 # --- Historical-term JSON seed import ---------------------------------------

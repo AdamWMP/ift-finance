@@ -32,6 +32,10 @@ def main(period: str = "S26") -> int:
     _step("refresh S26 contacts from ONtraport", ontraport.refresh_s26_csv)
     _step("ingest students from CSV", ingest.ingest_csv)
     _step("apply ONtraport tags (drop-off / deferral / grant)", ontraport.apply_tags)
+    # Re-stamp explicit rulings straight after the tag writer so the L18
+    # push below never sees a ruling undone by a deferral tag.
+    from .db import apply_period_overrides as _apo
+    _step("apply explicit term rulings (post-tags)", _apo)
     _step("ingest invoices from ONtraport", ontraport.ingest_invoices)
     _step("read sales-board categories", sales_board.write_transactions, period)
     _step("push live-money-in → L18", sales_board.push_live_money_in, period, "L18")
@@ -47,6 +51,10 @@ def main(period: str = "S26") -> int:
     # naming convention — the tag names the DESTINATION term, not origin).
     _step("backfill deferral revenue_period from invoices",
           queries.backfill_deferral_periods)
+    # Adam's explicit per-student term rulings get the last word, after
+    # every heuristic above has run.
+    from .db import apply_period_overrides
+    _step("apply explicit term rulings", apply_period_overrides)
     _step("record daily snapshot", queries.record_snapshot, period)
     # Full-fidelity wayback snapshot — per-student + per-SB-category so we
     # can rebuild the dashboard for any past day.

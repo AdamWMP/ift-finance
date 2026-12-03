@@ -380,6 +380,38 @@ def get_meta(key: str) -> tuple[str | None, str | None]:
         r = c.execute("SELECT value, updated_at FROM meta WHERE key=?", (key,)).fetchone()
     return (r["value"], r["updated_at"]) if r else (None, None)
 
+# --- Adam's explicit term rulings --------------------------------------------
+# (contact_id, stream) -> revenue term. These win over the date rule, the
+# tag/invoice origin writers AND the "workbook is the whole term" hold-out,
+# because Adam ruled on each one by name (3 Dec 2026). '' = count nowhere.
+#   • Four students tagged "A25 … Sale" in ONtraport but started Feb/Mar
+#     2026 and are not on the A25 workbook: "if they're tagged A25 they
+#     must be A25". Their class stays S26; their money is A25.
+#   • 54610: one person, one sale — only the A25 workbook row counts; the
+#     second (PT) row ONtraport carries for the same person must not add a
+#     second sale to S26.
+PERIOD_OVERRIDES: dict[tuple[str, str], str] = {
+    ("104053", "PT"):      "A25",
+    ("104307", "PT"):      "A25",
+    ("50591",  "PT"):      "A25",
+    ("104614", "Pilates"): "A25",
+    ("54610",  "PT"):      "",
+}
+
+def apply_period_overrides() -> dict:
+    """Stamp PERIOD_OVERRIDES onto the students table. Called at the end of
+    ingest and again as the last period-writing step of the sync so no
+    heuristic gets the final word over an explicit ruling."""
+    n = 0
+    with get_db() as c:
+        for (cid, stream), term in PERIOD_OVERRIDES.items():
+            n += c.execute(
+                "UPDATE students SET revenue_period=? "
+                "WHERE contact_id=? AND stream=? AND COALESCE(revenue_period,'') != ?",
+                (term, cid, stream, term)).rowcount
+    return {"overrides": len(PERIOD_OVERRIDES), "rows_changed": n}
+
+
 def seeded_terms() -> set[str]:
     """Terms imported from a Finance Report workbook (A25, later S25 …).
     For these the workbook IS the term: no live ONtraport row may be

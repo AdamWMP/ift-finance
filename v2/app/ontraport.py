@@ -281,11 +281,20 @@ def discover_s26_contact_ids() -> list[str]:
     # seeded A25 rows get their `spent` refreshed every sync (the live
     # replacement for the A25 workbook's phone-number SUMIFS); the ingest
     # guard on is_seeded means nothing else on those rows is touched.
-    for value, label in (("586", "PT 2026"), ("543", "PT 2025")):
+    for value, label in (("774", "PT 2027"), ("586", "PT 2026"), ("543", "PT 2025")):
         _discover_by_condition(
             {"field": {"field": "f2288"}, "op": "=", "value": {"value": value}},
             f"f2288={value} ({label})", ids,
         )
+    # PT fallback by start date, same as Pilates/Reformer: the Year dropdown
+    # gains a new option id every year (2027 = 774) and nothing here knew
+    # about it, so 50 PT students starting Jan/Mar 2027 were counted in no
+    # term at all (3 Dec 2026). Any PT start from 2027 on is now found
+    # whatever the Year field says.
+    _discover_by_condition(
+        {"field": {"field": "f2293"}, "op": ">=", "value": {"value": "1798761600"}},  # 2027-01-01 UTC
+        "f2293>=2027-01-01 (PT start date)", ids,
+    )
     # Pilates — fallback to Start Date populated
     _discover_by_condition(
         {"field": {"field": "f2305"}, "op": ">", "value": {"value": "0"}},
