@@ -398,10 +398,29 @@ PERIOD_OVERRIDES: dict[tuple[str, str], str] = {
     ("54610",  "PT"):      "",
 }
 
+# Per-student corrections Adam made while going through the A25 owing list
+# (3 Dec 2026). A25 rows are seeded from the workbook, so ONtraport edits
+# alone would never reach the dashboard; these are the dashboard's record.
+#   price    -> agreed fee is this figure (overrides sheet / ONtraport)
+#   settled  -> nothing further is owed by the student: fee due is capped at
+#               what the rollup shows as paid, because the balance was met
+#               elsewhere and is already counted there (a sponsor payment in
+#               the other-streams line, or credit moved from another student)
+#   dropoff  -> treat as a drop-off (unpaid remainder is "lost", not due)
+STUDENT_OVERRIDES: dict[tuple[str, str], dict] = {
+    ("103807", "Pilates"): {"price": 2100.0},   # total agreed at 2,100
+    ("37906",  "PT"):      {"price": 2600.0},   # total agreed at 2,600
+    ("46727",  "PT"):      {"price": 2400.0},   # total agreed at 2,400
+    ("54063",  "PT"):      {"settled": True},   # paid via LIFE (sponsored line)
+    ("41232",  "Pilates"): {"settled": True},   # 1,500 credited from contact 54233
+    ("55028",  "PT"):      {"dropoff": True},
+}
+
 def apply_period_overrides() -> dict:
-    """Stamp PERIOD_OVERRIDES onto the students table. Called at the end of
-    ingest and again as the last period-writing step of the sync so no
-    heuristic gets the final word over an explicit ruling."""
+    """Stamp PERIOD_OVERRIDES and STUDENT_OVERRIDES onto the students table.
+    Called at the end of ingest and seed import, after the tag writer, and
+    as the last period-writing step of the sync so no heuristic gets the
+    final word over an explicit ruling."""
     n = 0
     with get_db() as c:
         for (cid, stream), term in PERIOD_OVERRIDES.items():
@@ -409,7 +428,23 @@ def apply_period_overrides() -> dict:
                 "UPDATE students SET revenue_period=? "
                 "WHERE contact_id=? AND stream=? AND COALESCE(revenue_period,'') != ?",
                 (term, cid, stream, term)).rowcount
-    return {"overrides": len(PERIOD_OVERRIDES), "rows_changed": n}
+        for (cid, stream), o in STUDENT_OVERRIDES.items():
+            if "price" in o:
+                n += c.execute("UPDATE students SET price=? WHERE contact_id=? AND stream=? AND price != ?",
+                               (o["price"], cid, stream, o["price"])).rowcount
+            if o.get("settled"):
+                n += c.execute("UPDATE students SET price=COALESCE(spent,0), payment_status='paid' "
+                               "WHERE contact_id=? AND stream=? AND (price != COALESCE(spent,0) OR payment_status != 'paid')",
+                               (cid, stream)).rowcount
+            if o.get("dropoff"):
+                n += c.execute("UPDATE students SET is_dropoff=1 WHERE contact_id=? AND stream=? AND COALESCE(is_dropoff,0)=0",
+                               (cid, stream)).rowcount
+            # keep the derived status honest after a price change
+            c.execute("""UPDATE students SET payment_status = CASE
+                             WHEN price > 0 AND COALESCE(spent,0) >= price THEN 'paid'
+                             ELSE payment_status END
+                         WHERE contact_id=? AND stream=?""", (cid, stream))
+    return {"overrides": len(PERIOD_OVERRIDES) + len(STUDENT_OVERRIDES), "rows_changed": n}
 
 
 def seeded_terms() -> set[str]:

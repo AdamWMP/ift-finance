@@ -358,6 +358,8 @@ def import_period_seed(seed_path: Path | str, *, force_period: str | None = None
                     created_at  = datetime('now')
             """, (s["date"], period, int(s.get("sales") or 0), float(s.get("revenue") or 0)))
             n_snap += 1
+    from .db import apply_period_overrides
+    apply_period_overrides()
     return {"ok": True, "period": period,
             "students_upserted": n_students,
             "method_overrides_loaded": n_overrides,
