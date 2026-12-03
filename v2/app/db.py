@@ -321,6 +321,12 @@ def init_db():
             id TEXT PRIMARY KEY, created TEXT, type TEXT, currency TEXT,
             amount REAL, fee REAL, net REAL, description TEXT, source_id TEXT)""")
         c.execute("CREATE INDEX IF NOT EXISTS ix_sbt_created ON stripe_balance_tx(created)")
+        # ONtraport open orders (payment plans still billing) — refreshed
+        # every sync; drives the "no payment plan set up" detector.
+        c.execute("""CREATE TABLE IF NOT EXISTS open_orders (
+            id TEXT PRIMARY KEY, contact_id TEXT, name TEXT, next_date TEXT,
+            next_amount REAL, remaining INTEGER, currency TEXT, is_course INTEGER DEFAULT 0)""")
+        c.execute("CREATE INDEX IF NOT EXISTS ix_oo_contact ON open_orders(contact_id)")
 
 def extract_origin_period(text: str | None) -> str:
     """Pull a term marker (S25 / A25 / S26 / A26 …) out of any string.
@@ -414,6 +420,18 @@ STUDENT_OVERRIDES: dict[tuple[str, str], dict] = {
     ("54063",  "PT"):      {"settled": True},   # paid via LIFE (sponsored line)
     ("41232",  "Pilates"): {"settled": True},   # 1,500 credited from contact 54233
     ("55028",  "PT"):      {"dropoff": True},
+}
+
+# Debt Collection View, workbook-owned terms (Adam, 3 Dec 2026): once a term
+# is finished, everyone still owing belongs on the chase list, not only
+# those with a failed card payment. ONtraport's own Collections screen can
+# only show failed transactions, so the dashboard adds the rest.
+#   COLLECTIONS_EXCLUDE - contacts Adam said to leave out
+#   COLLECTIONS_NOTES   - who to chase when it is not the student
+COLLECTIONS_EXCLUDE: set[str] = {"66174"}
+COLLECTIONS_NOTES: dict[str, str] = {
+    "103623": "Chase the DSP grant (about 2,000 pending), not the student",
+    "39732":  "Balance is a 1,000 DSP grant - chase the grant, not the student",
 }
 
 def apply_period_overrides() -> dict:

@@ -2666,7 +2666,104 @@ def chase_list(period: str | None = None) -> list[dict]:
             f"You can settle it here: [paste invoice link]. Let me know if any issues. — Adam"
         )
         d["whatsapp_url"] = f"https://wa.me/{digits}?text=" + _urlencode(msg) if digits else ""
+        d["note"] = ""
         out.append(d)
+
+    # Workbook-owned (finished) terms: add everyone still owing who has no
+    # failed card payment, so the whole balance of the term is chaseable
+    # from one page. See db.COLLECTIONS_EXCLUDE / COLLECTIONS_NOTES.
+    from .db import seeded_terms, COLLECTIONS_EXCLUDE, COLLECTIONS_NOTES
+    if period and period in seeded_terms():
+        with get_db() as c:
+            owing = c.execute("""
+                SELECT contact_id, first_name, last_name, email, phone, stream, location,
+                       start_date, group_id, revenue_period, payment_plan,
+                       COALESCE(price,0) AS price, COALESCE(spent,0) AS spent
+                FROM students
+                WHERE revenue_period = ? AND COALESCE(is_dropoff,0) = 0
+                  AND COALESCE(price,0) - COALESCE(spent,0) > 0.5
+            """, (period,)).fetchall()
+        course_owed = {}
+        for s in owing:
+            course_owed[s["contact_id"]] = course_owed.get(s["contact_id"], 0) + (s["price"] - s["spent"])
+        for d in out:
+            d["course_owed"] = course_owed.get(d["contact_id"])
+            d["note"] = COLLECTIONS_NOTES.get(str(d["contact_id"]), "")
+        have = {str(d["contact_id"]) for d in out}
+        for s in owing:
+            cid = str(s["contact_id"])
+            if cid in have or cid in COLLECTIONS_EXCLUDE:
+                continue
+            d = dict(s)
+            d.update(invoice_count=0, balance=s["price"] - s["spent"], course_owed=s["price"] - s["spent"],
+                     recharge_attempts=0, last_recharge_date=None, invoice_id=None,
+                     status_code=9, status="Owing",
+                     note=COLLECTIONS_NOTES.get(cid, ""))
+            d["name"] = f"{d.get('first_name') or ''} {d.get('last_name') or ''}".strip() or f"Contact {cid}"
+            d["ontraport_contact_url"] = f"https://app.ontraport.com/#!/contact/edit&id={cid}"
+            d["ontraport_invoice_url"] = d["ontraport_contact_url"]
+            digits = "".join(ch for ch in (d.get("phone") or "") if ch.isdigit())
+            first = (d.get("first_name") or "").strip() or "there"
+            msg = (f"Hi {first}, this is Adam from Image Fitness Training. "
+                   f"Quick note — there's a remaining balance of €{d['balance']:.0f} on your course fees. "
+                   f"You can settle it here: [paste payment link]. Let me know if any issues. — Adam")
+            # No one-tap message where the money is owed by a funder, not the student.
+            d["whatsapp_url"] = (f"https://wa.me/{digits}?text=" + _urlencode(msg)) if digits and not d["note"] else ""
+            have.add(cid)
+            out.append(d)
+        out.sort(key=lambda d: (d["status_code"], -(d["balance"] or 0)))
+
+    # Payment-plan detector (Adam, 3 Dec 2026): an active student who still
+    # owes money but has no live ONtraport open order never fails a payment,
+    # so never reaches Collections on their own. Surface them here as
+    # "Set up plan". Skipped until the open-orders pull has run at least once.
+    if period:
+        import re as _re
+        with get_db() as c:
+            have_orders = c.execute("SELECT COUNT(*) FROM open_orders").fetchone()[0]
+            planned = {r[0] for r in c.execute("SELECT DISTINCT contact_id FROM open_orders WHERE is_course=1")} if have_orders else set()
+            owing2 = c.execute("""
+                SELECT contact_id, first_name, last_name, email, phone, stream, location,
+                       start_date, group_id, revenue_period, payment_plan, payment_method,
+                       COALESCE(price,0) AS price, COALESCE(spent,0) AS spent
+                FROM students
+                WHERE revenue_period = ? AND COALESCE(is_dropoff,0) = 0
+                  AND COALESCE(price,0) - COALESCE(spent,0) > 1
+            """, (period,)).fetchall() if have_orders else []
+        from .db import COLLECTIONS_EXCLUDE as _EXC, COLLECTIONS_NOTES as _NOTES
+        funded = _re.compile(r"skillnet|dsp|grant|life|k67|tesg|cash|bank|transfer|revolut|\bref\b", _re.I)
+        by_cid = {str(d["contact_id"]): d for d in out}
+        added = False
+        for s in owing2:
+            cid = str(s["contact_id"])
+            if cid in planned or cid in _EXC:
+                continue
+            hint = funded.search(f"{s['payment_plan'] or ''} {s['payment_method'] or ''}")
+            extra = "No payment plan set up" + (f" (plan text: {s['payment_plan']} - may be funded or paying another way)" if hint else "")
+            if cid in by_cid:                      # already listed (failed payment / owing)
+                d = by_cid[cid]
+                if "No payment plan" not in (d.get("note") or ""):
+                    d["note"] = "; ".join(x for x in (d.get("note"), extra) if x)
+                continue
+            d = dict(s)
+            owes = s["price"] - s["spent"]
+            d.update(invoice_count=0, balance=owes, course_owed=owes, recharge_attempts=0,
+                     last_recharge_date=None, invoice_id=None, status_code=8, status="No plan",
+                     note="; ".join(x for x in (_NOTES.get(cid, ""),
+                                    (f"Plan text: {s['payment_plan']} - may be funded or paying another way" if hint else "")) if x))
+            d["name"] = f"{d.get('first_name') or ''} {d.get('last_name') or ''}".strip() or f"Contact {cid}"
+            d["ontraport_contact_url"] = f"https://app.ontraport.com/#!/contact/edit&id={cid}"
+            d["ontraport_invoice_url"] = d["ontraport_contact_url"]
+            digits = "".join(ch for ch in (d.get("phone") or "") if ch.isdigit())
+            first = (d.get("first_name") or "").strip() or "there"
+            msg = (f"Hi {first}, this is Adam from Image Fitness Training. "
+                   f"We don't have a payment plan set up yet for the remaining €{owes:.0f} on your course. "
+                   f"Can I get that set up with you? — Adam")
+            d["whatsapp_url"] = (f"https://wa.me/{digits}?text=" + _urlencode(msg)) if digits and not hint else ""
+            by_cid[cid] = d
+            out.append(d); added = True
+        if added:
+            out.sort(key=lambda d: (d["status_code"], -(d["balance"] or 0)))
     return out
 
 def admin_work(period: str | None = None) -> list[dict]:
@@ -2810,6 +2907,8 @@ def chase_summary(period: str | None = None) -> dict:
         "by_status": {
             "Collections": sum(1 for r in rows if r["status_code"] == 0),
             "Declined":    sum(1 for r in rows if r["status_code"] == 5),
+            "Owing":       sum(1 for r in rows if r["status_code"] == 9),
+            "NoPlan":      sum(1 for r in rows if r["status_code"] == 8),
         },
     }
 

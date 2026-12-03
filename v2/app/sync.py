@@ -37,6 +37,7 @@ def main(period: str = "S26") -> int:
     from .db import apply_period_overrides as _apo
     _step("apply explicit term rulings (post-tags)", _apo)
     _step("ingest invoices from ONtraport", ontraport.ingest_invoices)
+    _step("ingest open orders (live payment plans)", ontraport.ingest_open_orders)
     _step("read sales-board categories", sales_board.write_transactions, period)
     _step("push live-money-in → L18", sales_board.push_live_money_in, period, "L18")
     from . import stripe_fees

@@ -12,10 +12,16 @@
 
 {% block main %}
 <section class="hero">
-  <div class="card"><div class="label">Invoices to chase</div><div class="num">{{ summary.count }}</div></div>
+  <div class="card"><div class="label">To chase</div><div class="num">{{ summary.count }}</div></div>
   <div class="card accent"><div class="label">Total balance</div><div class="num">€{{ "{:,.0f}".format(summary.total_balance) }}</div></div>
   <div class="card"><div class="label">Collections</div><div class="num">{{ summary.by_status.Collections }}</div></div>
   <div class="card"><div class="label">Declined</div><div class="num">{{ summary.by_status.Declined }}</div></div>
+  {% if summary.by_status.NoPlan %}
+  <div class="card"><div class="label">No payment plan set up</div><div class="num">{{ summary.by_status.NoPlan }}</div></div>
+  {% endif %}
+  {% if summary.by_status.Owing %}
+  <div class="card"><div class="label">Owing, no failed payment</div><div class="num">{{ summary.by_status.Owing }}</div></div>
+  {% endif %}
 </section>
 
 <section class="block">
@@ -29,6 +35,8 @@
     <span class="chip active" data-value="">All</span>
     <span class="chip" data-value="Collections">Collections</span>
     <span class="chip" data-value="Declined">Declined</span>
+    {% if summary.by_status.NoPlan %}<span class="chip" data-value="No plan">Set up plan</span>{% endif %}
+    {% if summary.by_status.Owing %}<span class="chip" data-value="Owing">Owing</span>{% endif %}
     <span class="chip" data-value="PT">PT</span>
     <span class="chip" data-value="Pilates">Pilates</span>
   </div>
@@ -43,14 +51,19 @@
           data-filter="{{ r.status }} {{ r.stream or '' }} {{ r.location or '' }} {{ r.name }}">
         <td>
           <div class="name">{{ r.name }}</div>
-          <div class="muted small">CID {{ r.contact_id }}</div>
+          <div class="muted small">CID {{ r.contact_id }}{% if r.phone %} · {{ r.phone }}{% endif %}</div>
+          {% if r.note %}<div class="small" style="color:var(--warn)">{{ r.note }}</div>{% endif %}
         </td>
         <td>{{ r.stream or "-" }}<div class="muted small">{{ r.location or "" }}</div></td>
         <td>
           {% if r.status_code == 0 %}<span class="status behind">Collections</span>
+          {% elif r.status_code == 9 %}<span class="status ok">Owing</span>
+          {% elif r.status_code == 8 %}<span class="status warn" style="white-space:nowrap">Set up plan</span>
           {% else %}<span class="status warn">Declined</span>{% endif %}
         </td>
-        <td class="num">€{{ "{:,.0f}".format(r.balance) }}</td>
+        <td class="num">€{{ "{:,.0f}".format(r.balance) }}
+          {% if r.course_owed and r.status_code != 9 and (r.course_owed - r.balance)|abs > 1 %}<div class="muted small">course balance €{{ "{:,.0f}".format(r.course_owed) }}</div>{% endif %}
+        </td>
         <td class="num">{{ r.invoice_count }}</td>
         <td class="muted small">{{ r.last_recharge_date or "-" }}</td>
         <td class="num">{{ r.recharge_attempts or 0 }}</td>

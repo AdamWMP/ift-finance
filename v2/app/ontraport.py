@@ -550,6 +550,46 @@ def apply_tags() -> dict:
     print("tags applied:", counts, flush=True)
     return counts
 
+def ingest_open_orders() -> dict:
+    """Pull every ONtraport open order (a payment plan that is still
+    billing) into open_orders. An order counts as live when its next
+    payment date is no more than 45 days in the past. The table is replaced
+    wholesale, but only after a complete pull, so a failed pull can never
+    make every student look plan-less."""
+    import json as _json, time as _time
+    from datetime import datetime as _dt, timezone as _tz, timedelta as _td
+    since = int((_dt.now(_tz.utc) - _td(days=45)).timestamp())
+    cond = _json.dumps([{"field": {"field": "payment_next_date"}, "op": ">=", "value": {"value": str(since)}}])
+    rows, start = [], 0
+    while True:
+        for attempt in range(5):
+            r = requests.get(f"{OP_BASE}/objects",
+                             params={"objectID": 52, "range": PAGE, "start": start, "condition": cond,
+                                     "listFields": "id,contact_id,name,payment_next_date,next_sub,transactions_remaining,currency"},
+                             headers=HEADERS, timeout=30)
+            if r.status_code == 429:
+                _time.sleep(2 ** attempt); continue
+            break
+        r.raise_for_status()
+        data = r.json().get("data", []) or []
+        rows += data
+        if len(data) < PAGE: break
+        start += PAGE
+        _time.sleep(0.3)
+    with get_db() as c:
+        c.execute("DELETE FROM open_orders")
+        for x in rows:
+            nd = x.get("payment_next_date")
+            nd_iso = _dt.fromtimestamp(int(nd), tz=_tz.utc).date().isoformat() if nd and str(nd).isdigit() else ""
+            name = x.get("name") or ""
+            c.execute("INSERT OR REPLACE INTO open_orders VALUES (?,?,?,?,?,?,?,?)",
+                      (str(x["id"]), str(x.get("contact_id") or ""), name, nd_iso,
+                       _to_float(x.get("next_sub")), int(_to_float(x.get("transactions_remaining")) or 0),
+                       (x.get("currency") or "EUR").upper(), 1 if "course" in name.lower() else 0))
+    print(f"  open orders: {len(rows)} live payment plans", flush=True)
+    return {"open_orders": len(rows)}
+
+
 if __name__ == "__main__":
     import json, sys
     if "tags" in sys.argv:
